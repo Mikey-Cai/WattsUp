@@ -76,6 +76,102 @@ final class StatusReadoutTests: XCTestCase {
         XCTAssertEqual(settings.slots, [.gpu, .memory, .cpu, .power])
     }
 
+    func testGridDimensionsAndSixCellDefaults() throws {
+        XCTAssertEqual(StatusReadoutStyle.allCases.map(\.title), ["两行四格", "两行六格", "三行六格", "单行", "仅图标"])
+        XCTAssertNil(StatusReadoutStyle.iconOnly.grid)
+        XCTAssertNil(StatusReadoutStyle.singleLine.grid)
+        for (style, rows, columns) in [(StatusReadoutStyle.twoLines, 2, 2), (.twoLinesSix, 2, 3), (.threeLinesSix, 3, 2)] {
+            let grid = try XCTUnwrap(style.grid)
+            XCTAssertEqual(grid.rows, rows)
+            XCTAssertEqual(grid.columns, columns)
+            XCTAssertEqual(StatusReadoutSettings(style: style).slots.count, rows * columns)
+        }
+        XCTAssertEqual(StatusReadoutSettings(style: .twoLinesSix).slots, [.cpu, .gpu, .ane, .memory, .power, .network])
+        XCTAssertEqual(StatusReadoutSettings(style: .threeLinesSix).slots, [.cpu, .memory, .gpu, .power, .ane, .network])
+    }
+
+    func testSwitchingLayoutsPreservesLegacyAndBothSixCellOrders() throws {
+        let suite = "WattsUp.StatusReadoutTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let legacy = ["cpu", "memory", "gpu", "ane"]
+        defaults.set(legacy, forKey: "WattsUp.statusReadoutSlots.v1")
+        defaults.set("twoLines", forKey: "WattsUp.statusReadoutStyle.v1")
+        defaults.set(125, forKey: "WattsUp.statusPowerCeiling.v1")
+        var settings = StatusReadoutSettings(defaults: defaults)
+        XCTAssertEqual(settings.slots.map(\.rawValue), legacy)
+        settings.style = .twoLinesSix
+        settings.select(.disk, at: 5)
+        settings.select(.gpu, at: 5)
+        XCTAssertEqual(settings.slots, [.cpu, .disk, .ane, .memory, .power, .gpu])
+        let wide = settings.slots
+        settings.style = .threeLinesSix
+        settings.select(.network, at: 0)
+        settings.select(.disk, at: 3)
+        XCTAssertEqual(settings.slots, [.network, .memory, .gpu, .disk, .ane, .cpu])
+        settings.save(to: defaults)
+        XCTAssertEqual(defaults.stringArray(forKey: StatusReadoutSettings.slotsKey), legacy)
+        var loaded = StatusReadoutSettings(defaults: defaults)
+        XCTAssertEqual(loaded, settings)
+        loaded.style = .twoLinesSix
+        XCTAssertEqual(loaded.slots, wide)
+        loaded.style = .singleLine
+        loaded.style = .twoLines
+        XCTAssertEqual(loaded.slots.map(\.rawValue), legacy)
+        XCTAssertEqual(loaded.powerCeiling, 125)
+    }
+
+    func testSixCellsRepairAndTemporaryANEFallback() {
+        for style in [StatusReadoutStyle.twoLinesSix, .threeLinesSix] {
+            var settings = StatusReadoutSettings(style: style, slots: [.ane, .gpu, .gpu])
+            let original = settings.slots
+            XCTAssertEqual(Set(original).count, 6)
+            XCTAssertEqual(original.count, 6)
+            settings.select(.network, at: 6)
+            settings.select(.disk, at: -1)
+            let temporary = settings.forDisplay(aneAvailable: false)
+            XCTAssertEqual(temporary.slots.first, .disk)
+            XCTAssertEqual(Set(temporary.slots), Set(StatusReadoutMetric.allCases).subtracting([.ane]))
+            XCTAssertEqual(settings.forDisplay(aneAvailable: true).slots, original)
+            settings.select(.disk, at: 5)
+            XCTAssertEqual(settings.forDisplay(aneAvailable: false).slots.first, original[5])
+        }
+    }
+
+    func testRateCellsShowBothDirectionsAndFullUnitsInSummary() {
+        let values = StatusReadoutValues(aneActivity: 0.51, diskReadBytesPerSecond: 326_000_000,
+                                         diskWriteBytesPerSecond: 1_200_000_000,
+                                         networkReceivedBytesPerSecond: 8_400_000, networkSentBytesPerSecond: 356_000)
+        XCTAssertEqual(formatter.text(for: .disk, values: values), "读326M 写1.2G")
+        XCTAssertEqual(formatter.text(for: .network, values: values), "↓8.4M ↑356K")
+        for metric in [StatusReadoutMetric.disk, .network] {
+            XCTAssertNil(formatter.fraction(for: metric, values: values, powerCeiling: 80))
+        }
+        for style in [StatusReadoutStyle.twoLines, .twoLinesSix, .threeLinesSix] {
+            var settings = StatusReadoutSettings(style: style)
+            settings.select(.disk, at: 0)
+            settings.select(.network, at: 1)
+            let summary = formatter.summary(values: values, settings: settings)
+            XCTAssertTrue(summary.contains("磁盘读写：读 326 MB/s，写 1.20 GB/s"))
+            XCTAssertTrue(summary.contains("网速：下载 8.4 MB/s，上传 356 KB/s"))
+            XCTAssertEqual(summary.components(separatedBy: "ANE 活跃%：51%").count, 2)
+        }
+    }
+
+    func testRateMissingZeroAndRoundingBoundaries() {
+        for invalid: Double? in [nil, .nan, .infinity, -.infinity, -1] {
+            let values = StatusReadoutValues(diskReadBytesPerSecond: invalid, diskWriteBytesPerSecond: 0,
+                                             networkReceivedBytesPerSecond: invalid, networkSentBytesPerSecond: invalid)
+            XCTAssertEqual(formatter.text(for: .disk, values: values), "读— 写0B")
+            XCTAssertEqual(formatter.text(for: .network, values: values), "—")
+        }
+        for (bytes, expected) in [(0.0, "0B"), (0.2, "<1B"), (123, "123B"), (999.5, "1.0K"),
+                                  (999_499, "999K"), (999_500, "1.0M"), (9_960_000, "10M"), (999_500_000, "1.0G")] {
+            let values = StatusReadoutValues(networkReceivedBytesPerSecond: bytes, networkSentBytesPerSecond: 0)
+            XCTAssertEqual(formatter.text(for: .network, values: values), "↓\(expected) ↑0B")
+        }
+    }
+
     func testPartialOrDuplicateSlotsAreRepairedDeterministically() {
         XCTAssertEqual(StatusReadoutSettings(slots: [.gpu, .ane, .gpu, .power, .memory, .cpu]).slots, [.gpu, .ane, .power, .memory])
         XCTAssertEqual(StatusReadoutSettings(slots: [.gpu, .gpu, .memory]).slots, [.gpu, .memory, .cpu, .power])
@@ -147,14 +243,18 @@ final class StatusReadoutTests: XCTestCase {
     }
 
     @MainActor
-    func testWidthReservationsContainEveryFormattedBoundaryAtBothFontSizes() {
+    func testWidthReservationsContainEveryFormattedBoundaryAtAllFontSizes() {
         for physicalGB in [8.0, 24, 128, 1536] {
             let formatter = StatusReadoutFormatter(physicalBytes: UInt64(physicalGB * gb))
-            for size in [9.5, 11.0] {
+            for size in [8.0, 9.5, 11.0] {
                 let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .medium)]
                 for metric in StatusReadoutMetric.allCases {
                     let reserved = formatter.widthCandidates(for: metric).map { ($0 as NSString).size(withAttributes: attributes).width }.max()!
                     let readings: [StatusReadoutValues] = [
+                        .init(diskReadBytesPerSecond: 999_000_000, diskWriteBytesPerSecond: 999_000_000,
+                              networkReceivedBytesPerSecond: 999_000_000, networkSentBytesPerSecond: 999_000_000),
+                        .init(diskReadBytesPerSecond: 0.3, diskWriteBytesPerSecond: 9_949_999,
+                              networkReceivedBytesPerSecond: 999_499, networkSentBytesPerSecond: 9_949_999_999),
                         .init(), .init(watts: 0, availableBytes: 0, cpuBusy: 0, gpuBusy: 0, aneActivity: 0),
                         .init(watts: 9.99, availableBytes: min(9.99, physicalGB) * gb, cpuBusy: 0.999, gpuBusy: 0.999, aneActivity: 0.999),
                         .init(watts: 10, availableBytes: min(10, physicalGB) * gb, cpuBusy: 1, gpuBusy: 1, aneActivity: 1),
@@ -181,7 +281,7 @@ final class StatusReadoutTests: XCTestCase {
                     for card in [false, true] {
                         XCTAssertEqual(SamplingCadence.needsUsage(panelVisible: panel, usageCardVisible: card,
                                                                   statusUsage: settings.requiresUsage),
-                                       style == .twoLines || (panel && card))
+                                       [.twoLines, .twoLinesSix, .threeLinesSix].contains(style) || (panel && card))
                     }
                 }
             }

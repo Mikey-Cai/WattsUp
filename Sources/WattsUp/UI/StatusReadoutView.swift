@@ -43,22 +43,25 @@ final class StatusReadoutView: NSView {
 @MainActor
 struct StatusReadoutRenderer {
     let formatter: StatusReadoutFormatter
-    private let gridFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .medium)
-    private let labelFont = NSFont.systemFont(ofSize: 8, weight: .medium)
     private let singleFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-    private let labelWidths: [StatusReadoutMetric: CGFloat]
-    private let valueWidths: [StatusReadoutMetric: CGFloat]
     private let powerWidth: CGFloat
     private let memoryWidth: CGFloat
+    private let regular: GridFonts
+    private let compact: GridFonts
     private let barWidth: CGFloat = 28
     private let padding: CGFloat = 6
-    // 同一列标签左对齐、数字右对齐;标签和数字之间留 6 pt,数字和条 5 pt,两列之间 16 pt
     private let labelGap: CGFloat = 6
     private let barGap: CGFloat = 5
     private let columnGap: CGFloat = 16
-    // 四格左边放一个圆圈闪电(跟仅图标样式同一个),认得出是 WattsUp
     private let logoSize: CGFloat = 16
     private let logoGap: CGFloat = 7
+
+    private struct GridFonts {
+        let label: NSFont
+        let value: NSFont
+        let labelWidths: [StatusReadoutMetric: CGFloat]
+        let valueWidths: [StatusReadoutMetric: CGFloat]
+    }
 
     init(physicalBytes: UInt64) {
         let formatter = StatusReadoutFormatter(physicalBytes: physicalBytes)
@@ -66,27 +69,46 @@ struct StatusReadoutRenderer {
         func measured(_ strings: [String], font: NSFont) -> CGFloat {
             ceil(strings.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0)
         }
-        let labelFont = self.labelFont, gridFont = self.gridFont   // 闭包里不能直接捕获 self
-        labelWidths = Dictionary(uniqueKeysWithValues: StatusReadoutMetric.allCases.map { ($0, measured([$0.shortTitle], font: labelFont)) })
-        // 四格里功率按三位数留宽:Mac 不会到 1000 W,按传感器上限 2000 W 留宽会让数字和条隔得太远
-        valueWidths = Dictionary(uniqueKeysWithValues: StatusReadoutMetric.allCases.map { metric in
-            (metric, measured(metric == .power ? ["—", "10.0 W", "888 W"] : formatter.widthCandidates(for: metric), font: gridFont))
-        })
+        func typography(labelSize: CGFloat, valueSize: CGFloat) -> GridFonts {
+            let label = NSFont.systemFont(ofSize: labelSize, weight: .medium)
+            let value = NSFont.monospacedDigitSystemFont(ofSize: valueSize, weight: .medium)
+            let metrics = StatusReadoutMetric.allCases
+            let labels = Dictionary(uniqueKeysWithValues: metrics.map { ($0, measured([$0.shortTitle], font: label)) })
+            let values = Dictionary(uniqueKeysWithValues: metrics.map { metric in
+                // Preserve the original three-digit power reservation in grids.
+                let samples = metric == .power ? ["—", "10.0 W", "888 W"] : formatter.widthCandidates(for: metric)
+                return (metric, measured(samples, font: value))
+            })
+            return GridFonts(label: label, value: value, labelWidths: labels, valueWidths: values)
+        }
+        regular = typography(labelSize: 8, valueSize: 9.5)
+        compact = typography(labelSize: 7, valueSize: 8)
         powerWidth = measured(formatter.widthCandidates(for: .power), font: singleFont)
         memoryWidth = measured(formatter.widthCandidates(for: .memory), font: singleFont)
     }
 
-    /// 每一列(上下两格)按这一列实际放的两项留宽,标签和数字左对齐挨着
-    private func column(_ index: Int, _ slots: [StatusReadoutMetric]) -> (label: CGFloat, value: CGFloat, width: CGFloat) {
-        let metrics = [slots[index], slots[index + 2]]
-        let label = metrics.map { labelWidths[$0] ?? 0 }.max() ?? 0
-        let value = metrics.map { valueWidths[$0] ?? 0 }.max() ?? 0
-        return (label, value, label + labelGap + value + barGap + barWidth)
+    /// Reserve a fixed width per column. Rates use the full value + track
+    /// width, so changing units never shifts other items in the menu bar.
+    private func columnWidth(_ column: Int, grid: StatusReadoutStyle.Grid, slots: [StatusReadoutMetric]) -> CGFloat {
+        let fonts = grid.rows == 3 ? compact : regular
+        var label: CGFloat = 0, reading: CGFloat = 0
+        for row in 0..<grid.rows {
+            let metric = slots[row * grid.columns + column]
+            label = max(label, fonts.labelWidths[metric] ?? 0)
+            reading = max(reading, (fonts.valueWidths[metric] ?? 0) + (metric.isRate ? 0 : barGap + barWidth))
+        }
+        return label + labelGap + reading
     }
 
     func width(for settings: StatusReadoutSettings) -> CGFloat {
         switch settings.style {
-        case .twoLines: return padding * 2 + logoSize + logoGap + column(0, settings.slots).width + columnGap + column(1, settings.slots).width
+        case .twoLines, .twoLinesSix, .threeLinesSix:
+            guard let grid = settings.style.grid else { return 0 }
+            let slots = settings.slots
+            let gaps = CGFloat(grid.columns - 1) * columnGap
+            return (0..<grid.columns).reduce(padding * 2 + logoSize + logoGap + gaps) {
+                $0 + columnWidth($1, grid: grid, slots: slots)
+            }
         case .singleLine: return padding * 2 + 10 + 5 + powerWidth + 9 + memoryWidth
         case .iconOnly: return 24
         }
@@ -104,28 +126,39 @@ struct StatusReadoutRenderer {
                  centerY: bounds.midY, font: singleFont, color: primary)
             text(formatter.text(for: .memory, values: values), right: powerX + powerWidth + 9 + memoryWidth,
                  centerY: bounds.midY, font: singleFont, color: memoryColor(values, primary: primary))
-        case .twoLines:
+        case .twoLines, .twoLinesSix, .threeLinesSix:
+            guard let grid = settings.style.grid else { return }
             bolt(circled: true, in: NSRect(x: padding, y: bounds.midY - logoSize / 2, width: logoSize, height: logoSize), color: primary)
-            let gridX = padding + logoSize + logoGap
-            for (index, metric) in settings.slots.enumerated() {
-                let col = column(index % 2, settings.slots)
-                let x = index % 2 == 0 ? gridX : gridX + column(0, settings.slots).width + columnGap
-                let y = bounds.midY + (index < 2 ? 5.5 : -5.5)
-                let value = formatter.text(for: metric, values: values)
-                let fraction = formatter.fraction(for: metric, values: values, powerCeiling: settings.powerCeiling)
-                let color = metric == .memory ? memoryColor(values, primary: primary) : primary
-                text(metric.shortTitle, left: x, centerY: y, font: labelFont, color: primary.withAlphaComponent(0.72))
-                text(value, right: x + col.label + labelGap + col.value, centerY: y, font: gridFont,
-                     color: fraction == nil ? primary.withAlphaComponent(0.5) : color)
-                let track = NSRect(x: x + col.width - barWidth, y: y - 1.25, width: barWidth, height: 2.5)
-                primary.withAlphaComponent(0.18).setFill()
-                NSBezierPath(roundedRect: track, xRadius: 1.25, yRadius: 1.25).fill()
-                if let fraction, fraction > 0 {
-                    color.withAlphaComponent(0.9).setFill()
-                    NSBezierPath(roundedRect: NSRect(x: track.minX, y: track.minY,
-                                                    width: track.width * fraction, height: track.height),
-                                 xRadius: 1.25, yRadius: 1.25).fill()
+            let fonts = grid.rows == 3 ? compact : regular
+            let pitch: CGFloat = grid.rows == 3 ? 8 : 11
+            let top = bounds.midY + CGFloat(grid.rows - 1) * pitch / 2
+            let slots = settings.slots
+            var x = padding + logoSize + logoGap
+            for column in 0..<grid.columns {
+                let right = x + columnWidth(column, grid: grid, slots: slots)
+                for row in 0..<grid.rows {
+                    let metric = slots[row * grid.columns + column]
+                    let y = top - CGFloat(row) * pitch
+                    let value = formatter.text(for: metric, values: values)
+                    let color = metric == .memory ? memoryColor(values, primary: primary) : primary
+                    text(metric.shortTitle, left: x, centerY: y, font: fonts.label,
+                         color: primary.withAlphaComponent(grid.rows == 3 ? 0.86 : 0.72))
+                    text(value, right: metric.isRate ? right : right - barWidth - barGap,
+                         centerY: y, font: fonts.value, color: value == "—" ? primary.withAlphaComponent(0.5) : color)
+                    guard !metric.isRate else { continue }
+                    let fraction = formatter.fraction(for: metric, values: values, powerCeiling: settings.powerCeiling)
+                    let radius: CGFloat = grid.rows == 3 ? 1 : 1.25
+                    let track = NSRect(x: right - barWidth, y: y - radius, width: barWidth, height: 2 * radius)
+                    primary.withAlphaComponent(0.18).setFill()
+                    NSBezierPath(roundedRect: track, xRadius: radius, yRadius: radius).fill()
+                    if let fraction, fraction > 0 {
+                        color.withAlphaComponent(0.9).setFill()
+                        NSBezierPath(roundedRect: NSRect(x: track.minX, y: track.minY,
+                                                        width: track.width * fraction, height: track.height),
+                                     xRadius: radius, yRadius: radius).fill()
+                    }
                 }
+                x = right + columnGap
             }
         }
     }
@@ -208,7 +241,10 @@ struct StatusReadoutRenderer {
         // geometry and drawing function are used by the live menu-bar view.
         let physical = UInt64(24 * Units.bytesPerGiB)
         let renderer = StatusReadoutRenderer(physicalBytes: physical)
-        var values = StatusReadoutValues(watts: 18, availableBytes: 9.2 * Units.bytesPerGiB, cpuBusy: 0.37, gpuBusy: 0.62)
+        var values = StatusReadoutValues(watts: 18, availableBytes: 9.2 * Units.bytesPerGiB, cpuBusy: 0.37, gpuBusy: 0.62,
+                                         aneActivity: 0.51, diskReadBytesPerSecond: 326_000_000,
+                                         diskWriteBytesPerSecond: 1_200_000_000,
+                                         networkReceivedBytesPerSecond: 8_400_000, networkSentBytesPerSecond: 356_000)
         func level(_ bytes: Double) -> MemoryPressureLevel {
             .fromHeadroom(availableBytes: UInt64(bytes), physicalBytes: physical, fallback: .unknown)
         }
@@ -226,10 +262,10 @@ struct StatusReadoutRenderer {
                 try write("\(style.rawValue)-\(dark ? "dark" : "light")", settings: .init(style: style), values: values, dark: dark)
             }
         }
-        var withANE = values
-        withANE.aneActivity = 0.51
+        try write("threeLinesSix-rates-light", settings: .init(style: .threeLinesSix,
+                  slots: [.cpu, .memory, .disk, .network, .ane, .power]), values: values, dark: false)
         try write("twoLines-ane-dark", settings: .init(slots: [.cpu, .memory, .ane, .power]),
-                  values: withANE, dark: true)
+                  values: values, dark: true)
         values.availableBytes = 1.2 * Units.bytesPerGiB
         values.pressure = level(values.availableBytes!)
         for dark in [false, true] {

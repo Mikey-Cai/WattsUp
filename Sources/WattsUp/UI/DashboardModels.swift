@@ -317,8 +317,11 @@ final class DashboardViewModel: ObservableObject {
     }
 
     func setStatusMetric(_ metric: StatusReadoutMetric, at index: Int) {
-        var settings = displayedReadout
-        settings.select(metric, at: index)
+        // Editing another cell during a missing ANE sample must not save
+        // its temporary replacement. Swap by the displayed position.
+        var settings = statusReadout
+        let other = displayedReadout.slots.firstIndex(of: metric)
+        settings.select(other.map { settings.slots[$0] } ?? metric, at: index)
         setStatusReadout(settings)
     }
 

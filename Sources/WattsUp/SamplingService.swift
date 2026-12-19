@@ -13,7 +13,7 @@ final class SamplingService {
     private var power: PowerSampler?
     private var memory: MemorySampler?
     private var bandwidth: MemoryBandwidthSampler?
-    /// Shared by the usage card and the four-cell status readout.
+    /// Shared by the usage card and all menu bar grids.
     private var usage: UsageSampler?
     private var usageEnabled = true
     private var visible = false
@@ -150,7 +150,12 @@ extension HardwareSnapshot {
         StatusReadoutValues(watts: power.totalWatts,
                             availableBytes: memory.breakdown.map { Double($0.cachedBytes + $0.freeBytes) },
                             cpuBusy: usage?.cpuBusy, gpuBusy: usage?.gpuBusy,
-                            aneActivity: usage?.aneActivity?.average, pressure: headroomLevel)
+                            aneActivity: usage?.aneActivity?.average,
+                            diskReadBytesPerSecond: usage?.diskReadBytesPerSecond,
+                            diskWriteBytesPerSecond: usage?.diskWriteBytesPerSecond,
+                            networkReceivedBytesPerSecond: usage?.networkReceivedBytesPerSecond,
+                            networkSentBytesPerSecond: usage?.networkSentBytesPerSecond,
+                            pressure: headroomLevel)
     }
 
     /// Panel and widget level: by what is left, not the kernel's compressor-based level.

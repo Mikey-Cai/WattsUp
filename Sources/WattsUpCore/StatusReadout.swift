@@ -1,19 +1,47 @@
 import Foundation
 
 public enum StatusReadoutStyle: String, CaseIterable, Sendable {
-    case twoLines, singleLine, iconOnly
+    case twoLines, twoLinesSix, threeLinesSix, singleLine, iconOnly
 
     public var title: String {
         switch self {
         case .twoLines: return "两行四格"
+        case .twoLinesSix: return "两行六格"
+        case .threeLinesSix: return "三行六格"
         case .singleLine: return "单行"
         case .iconOnly: return "仅图标"
+        }
+    }
+
+    /// Slots are stored in row-major order, independently for each grid.
+    public struct Grid: Sendable {
+        public let columns: Int
+        public let defaultSlots: [StatusReadoutMetric]
+        let key: String
+        public var rows: Int { defaultSlots.count / columns }
+
+        static let four = Grid(columns: 2, defaultSlots: StatusReadoutSettings.defaultSlots,
+                               key: StatusReadoutSettings.slotsKey)
+        static let wide = Grid(columns: 3, defaultSlots: [.cpu, .gpu, .ane, .memory, .power, .network],
+                               key: "WattsUp.statusReadoutSlots.twoLinesSix.v1")
+        static let compact = Grid(columns: 2, defaultSlots: [.cpu, .memory, .gpu, .power, .ane, .network],
+                                  key: "WattsUp.statusReadoutSlots.threeLinesSix.v1")
+    }
+
+    public var grid: Grid? {
+        switch self {
+        case .twoLines: return .four
+        case .twoLinesSix: return .wide
+        case .threeLinesSix: return .compact
+        case .singleLine, .iconOnly: return nil
         }
     }
 }
 
 public enum StatusReadoutMetric: String, CaseIterable, Sendable {
-    case memory, power, cpu, gpu, ane
+    case memory, power, cpu, gpu, ane, disk, network
+
+    public var isRate: Bool { self == .disk || self == .network }
 
     public var title: String {
         switch self {
@@ -22,6 +50,8 @@ public enum StatusReadoutMetric: String, CaseIterable, Sendable {
         case .cpu: return "CPU 忙碌%"
         case .gpu: return "GPU 忙碌%"
         case .ane: return "ANE 活跃%"
+        case .disk: return "磁盘读写"
+        case .network: return "网速"
         }
     }
 
@@ -32,14 +62,21 @@ public enum StatusReadoutMetric: String, CaseIterable, Sendable {
         case .cpu: return "CPU"
         case .gpu: return "GPU"
         case .ane: return "ANE"
+        case .disk: return "磁盘"
+        case .network: return "网速"
         }
     }
 }
 
 public struct StatusReadoutSettings: Equatable, Sendable {
     public var style: StatusReadoutStyle
-    /// Four distinct metrics, in row-major order.
-    public private(set) var slots: [StatusReadoutMetric]
+    private static let grids = StatusReadoutStyle.allCases.compactMap(\.grid)
+    private var layouts = Dictionary(uniqueKeysWithValues: grids.map { ($0.key, $0.defaultSlots) })
+    private var activeGrid: StatusReadoutStyle.Grid { style.grid ?? .four }
+    public private(set) var slots: [StatusReadoutMetric] {
+        get { layouts[activeGrid.key] ?? activeGrid.defaultSlots }
+        set { layouts[activeGrid.key] = newValue }
+    }
     public private(set) var powerCeiling: Double
     public static let styleKey = "WattsUp.statusReadoutStyle.v1"
     public static let slotsKey = "WattsUp.statusReadoutSlots.v1"
@@ -50,29 +87,42 @@ public struct StatusReadoutSettings: Equatable, Sendable {
     public static let defaultSlots: [StatusReadoutMetric] = [.cpu, .memory, .gpu, .power]
     public static let powerCeilingRange = 10.0...2_000.0
 
-    public init(style: StatusReadoutStyle = .twoLines, slots: [StatusReadoutMetric] = defaultSlots,
+    public init(style: StatusReadoutStyle = .twoLines, slots: [StatusReadoutMetric] = [],
                 powerCeiling: Double = defaultPowerCeiling) {
         self.style = style
-        var unique: [StatusReadoutMetric] = []
-        for metric in slots + Self.defaultSlots where !unique.contains(metric) { unique.append(metric) }
-        self.slots = Array(unique.prefix(Self.defaultSlots.count))
         self.powerCeiling = Self.validCeiling(powerCeiling)
+        self.slots = Self.repaired(slots, for: activeGrid)
+    }
+
+    private static func repaired(_ slots: [StatusReadoutMetric], for grid: StatusReadoutStyle.Grid) -> [StatusReadoutMetric] {
+        var unique: [StatusReadoutMetric] = []
+        for metric in slots + grid.defaultSlots where !unique.contains(metric) { unique.append(metric) }
+        return Array(unique.prefix(grid.defaultSlots.count))
     }
 
     public init(defaults: UserDefaults) {
         self.init(style: defaults.string(forKey: Self.styleKey).flatMap(StatusReadoutStyle.init(rawValue:)) ?? .twoLines,
-                  slots: (defaults.stringArray(forKey: Self.slotsKey) ?? []).compactMap(StatusReadoutMetric.init(rawValue:)),
                   powerCeiling: defaults.object(forKey: Self.powerCeilingKey) == nil
                     ? Self.defaultPowerCeiling : defaults.double(forKey: Self.powerCeilingKey))
+        for grid in Self.grids {
+            let saved = defaults.stringArray(forKey: grid.key) ?? []
+            layouts[grid.key] = Self.repaired(saved.compactMap(StatusReadoutMetric.init(rawValue:)), for: grid)
+        }
     }
 
     public func save(to defaults: UserDefaults) {
         defaults.set(style.rawValue, forKey: Self.styleKey)
-        defaults.set(slots.map(\.rawValue), forKey: Self.slotsKey)
+        for grid in Self.grids {
+            guard let layout = layouts[grid.key] else { continue }
+            let saved = defaults.stringArray(forKey: grid.key)
+            if saved == nil && layout == grid.defaultSlots { continue }
+            let names = layout.map(\.rawValue)
+            if names != saved { defaults.set(names, forKey: grid.key) }
+        }
         defaults.set(powerCeiling, forKey: Self.powerCeilingKey)
     }
 
-    /// Selecting an occupied metric swaps the two cells, keeping all four useful.
+    /// Selecting an occupied metric swaps the two cells.
     public mutating func select(_ metric: StatusReadoutMetric, at index: Int) {
         guard slots.indices.contains(index) else { return }
         if let other = slots.firstIndex(of: metric) {
@@ -86,7 +136,8 @@ public struct StatusReadoutSettings: Equatable, Sendable {
     /// Preserve the saved selection across startup and failed samples.
     public func forDisplay(aneAvailable: Bool) -> Self {
         guard !aneAvailable, let index = slots.firstIndex(of: .ane),
-              let replacement = Self.defaultSlots.first(where: { !slots.contains($0) }) else { return self }
+              let replacement = (activeGrid.defaultSlots + StatusReadoutMetric.allCases)
+                .first(where: { !slots.contains($0) }) else { return self }
         var result = self
         result.slots[index] = replacement
         return result
@@ -99,7 +150,7 @@ public struct StatusReadoutSettings: Equatable, Sendable {
     }
 
     public var requiresSampling: Bool { style != .iconOnly }
-    public var requiresUsage: Bool { style == .twoLines }
+    public var requiresUsage: Bool { style.grid != nil }
 }
 
 /// Values already collected for the dashboard; no sensor reads or timers here.
@@ -109,16 +160,27 @@ public struct StatusReadoutValues: Equatable, Sendable {
     public var cpuBusy: Double?
     public var gpuBusy: Double?
     public var aneActivity: Double?
+    public var diskReadBytesPerSecond: Double?
+    public var diskWriteBytesPerSecond: Double?
+    public var networkReceivedBytesPerSecond: Double?
+    public var networkSentBytesPerSecond: Double?
     /// The panel's shared fromHeadroom result, including its kernel fallback.
     public var pressure: MemoryPressureLevel
 
     public init(watts: Double? = nil, availableBytes: Double? = nil, cpuBusy: Double? = nil,
-                gpuBusy: Double? = nil, aneActivity: Double? = nil, pressure: MemoryPressureLevel = .unknown) {
+                gpuBusy: Double? = nil, aneActivity: Double? = nil,
+                diskReadBytesPerSecond: Double? = nil, diskWriteBytesPerSecond: Double? = nil,
+                networkReceivedBytesPerSecond: Double? = nil, networkSentBytesPerSecond: Double? = nil,
+                pressure: MemoryPressureLevel = .unknown) {
         self.watts = watts
         self.availableBytes = availableBytes
         self.cpuBusy = cpuBusy
         self.gpuBusy = gpuBusy
         self.aneActivity = aneActivity
+        self.diskReadBytesPerSecond = diskReadBytesPerSecond
+        self.diskWriteBytesPerSecond = diskWriteBytesPerSecond
+        self.networkReceivedBytesPerSecond = networkReceivedBytesPerSecond
+        self.networkSentBytesPerSecond = networkSentBytesPerSecond
         self.pressure = pressure
     }
 }
@@ -130,12 +192,42 @@ public struct StatusReadoutFormatter: Sendable {
     public init(physicalBytes: UInt64) { self.physicalBytes = physicalBytes }
 
     public func text(for metric: StatusReadoutMetric, values: StatusReadoutValues) -> String {
-        guard let value = validatedValue(for: metric, values: values) else { return "—" }
+        let value = validatedValue(for: metric, values: values)
         switch metric {
-        case .power: return compact(value, unit: "W")
-        case .memory: return compact(value / Units.bytesPerGiB, unit: "GB")
-        case .cpu, .gpu, .ane: return String(format: "%.0f%%", locale: locale, value * 100)
+        case .power: return value.map { compact($0, unit: "W") } ?? "—"
+        case .memory: return value.map { compact($0 / Units.bytesPerGiB, unit: "GB") } ?? "—"
+        case .cpu, .gpu, .ane: return value.map { String(format: "%.0f%%", locale: locale, $0 * 100) } ?? "—"
+        case .disk, .network: return rates(for: metric, values: values, detailed: false)
         }
+    }
+
+    /// Decimal bytes/s, as in the usage card. Keep both directions in one
+    /// cell, using the usual bar area for the second reading.
+    private func rates(for metric: StatusReadoutMetric, values: StatusReadoutValues, detailed: Bool) -> String {
+        let disk = metric == .disk
+        let first = disk ? values.diskReadBytesPerSecond : values.networkReceivedBytesPerSecond
+        let second = disk ? values.diskWriteBytesPerSecond : values.networkSentBytesPerSecond
+        func rate(_ bytes: Double?) -> String {
+            guard let bytes, bytes.isFinite, bytes >= 0 else { return "—" }
+            if bytes == 0 { return detailed ? "0 B/s" : "0B" }
+            if bytes < 1 { return detailed ? "<1 B/s" : "<1B" }
+            if detailed {
+                return bytes < 1000 ? String(format: "%.0f B/s", locale: locale, bytes) : Units.rate(bytes)
+            }
+            var value = bytes
+            for unit in ["B", "K", "M", "G", "T", "P", "E"] {
+                if value < 999.5 {
+                    let format = unit != "B" && value < 9.95 ? "%.1f%@" : "%.0f%@"
+                    return String(format: format, locale: locale, value, unit)
+                }
+                value /= 1000
+            }
+            return "—"
+        }
+        let a = rate(first), b = rate(second)
+        if a == "—" && b == "—" { return "—" }
+        if detailed { return disk ? "读 \(a)，写 \(b)" : "下载 \(a)，上传 \(b)" }
+        return disk ? "读\(a) 写\(b)" : "↓\(a) ↑\(b)"
     }
 
     /// nil is an empty track; a real zero remains a valid, empty reading.
@@ -147,6 +239,7 @@ public struct StatusReadoutFormatter: Sendable {
             guard powerCeiling.isFinite, powerCeiling > 0 else { return nil }
             return min(1, value / powerCeiling)
         case .cpu, .gpu, .ane: return value
+        case .disk, .network: return nil
         }
     }
 
@@ -160,6 +253,7 @@ public struct StatusReadoutFormatter: Sendable {
         case .cpu: return validFraction(values.cpuBusy)
         case .gpu: return validFraction(values.gpuBusy)
         case .ane: return validFraction(values.aneActivity)
+        case .disk, .network: return nil
         }
     }
 
@@ -181,6 +275,8 @@ public struct StatusReadoutFormatter: Sendable {
             let maximum = compact(Double(physicalBytes) / Units.bytesPerGiB, unit: "GB")
             return ["—", "10.0 GB", String(maximum.map { $0.isNumber ? "8" : $0 })]
         case .cpu, .gpu, .ane: return ["—", "100%"]
+        case .disk: return ["读888M 写888M", "读<1B 写<1B"]
+        case .network: return ["↓888M ↑888M", "↓<1B ↑<1B"]
         }
     }
 
@@ -188,9 +284,12 @@ public struct StatusReadoutFormatter: Sendable {
         if settings.style == .iconOnly {
             return "WattsUp：功耗与内存 · 左键打开面板；右键打开菜单"
         }
-        var metrics: [StatusReadoutMetric] = settings.style == .twoLines ? settings.slots : [.power, .memory]
-        if settings.style == .twoLines, values.aneActivity != nil, !metrics.contains(.ane) { metrics.append(.ane) }
-        let readings = metrics.map { "\($0.title)：\(text(for: $0, values: values))" }
+        var metrics: [StatusReadoutMetric] = settings.style.grid != nil ? settings.slots : [.power, .memory]
+        if settings.style.grid != nil, values.aneActivity != nil, !metrics.contains(.ane) { metrics.append(.ane) }
+        let readings = metrics.map { metric in
+            let reading = metric.isRate ? rates(for: metric, values: values, detailed: true) : text(for: metric, values: values)
+            return "\(metric.title)：\(reading)"
+        }
         let level: String
         switch values.pressure {
         case .normal: level = "充足"

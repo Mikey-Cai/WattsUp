@@ -404,16 +404,19 @@ struct DashboardView: View {
                     }
                 }
                 .labelsHidden().pickerStyle(.segmented).controlSize(.small)
-                .help("两行四格显示四项读数和比例条；单行显示功率与内存余量")
+                .help("三种格子布局各自记住位置。三行六格用较小字号，单行显示功率与内存余量。")
             }
-            if model.statusReadout.style == .twoLines {
+            if let grid = model.statusReadout.style.grid {
                 let metrics = StatusReadoutMetric.allCases.filter { $0 != .ane || model.statusReadoutValues.aneActivity != nil }
-                ForEach(0..<2, id: \.self) { row in
-                    HStack(spacing: 16) {
-                        ForEach(0..<2, id: \.self) { column in
-                            let index = row * 2 + column
-                            Picker(["左上", "右上", "左下", "右下"][index], selection: Binding(
-                                get: { model.displayedReadout.slots[index] },
+                let slots = model.displayedReadout.slots
+                let horizontal = grid.columns == 3 ? ["左", "中", "右"] : ["左", "右"]
+                let vertical = grid.rows == 3 ? ["上", "中", "下"] : ["上", "下"]
+                ForEach(0..<grid.rows, id: \.self) { row in
+                    HStack(spacing: grid.columns == 3 ? 8 : 16) {
+                        ForEach(0..<grid.columns, id: \.self) { column in
+                            let index = row * grid.columns + column
+                            Picker(horizontal[column] + vertical[row], selection: Binding(
+                                get: { slots[index] },
                                 set: { model.setStatusMetric($0, at: index) })) {
                                 ForEach(metrics, id: \.self) { metric in
                                     Text(metric.title).tag(metric)
@@ -421,7 +424,7 @@ struct DashboardView: View {
                             }
                             .font(.system(size: 10)).controlSize(.small)
                             .frame(maxWidth: .infinity)
-                            .help("选择要显示的项目。已在其他格子里的项目会和这一格交换位置。")
+                            .help("选择已有项目会交换位置。磁盘显示读写速度，网速显示 ↓ 下载和 ↑ 上传，K、M、G 分别代表 KB/s、MB/s、GB/s。")
                         }
                     }
                 }
