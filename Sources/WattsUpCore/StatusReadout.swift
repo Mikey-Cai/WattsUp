@@ -13,7 +13,7 @@ public enum StatusReadoutStyle: String, CaseIterable, Sendable {
 }
 
 public enum StatusReadoutMetric: String, CaseIterable, Sendable {
-    case memory, power, cpu, gpu
+    case memory, power, cpu, gpu, ane
 
     public var title: String {
         switch self {
@@ -21,6 +21,7 @@ public enum StatusReadoutMetric: String, CaseIterable, Sendable {
         case .power: return "整机功率"
         case .cpu: return "CPU 忙碌%"
         case .gpu: return "GPU 忙碌%"
+        case .ane: return "ANE 活跃%"
         }
     }
 
@@ -30,13 +31,14 @@ public enum StatusReadoutMetric: String, CaseIterable, Sendable {
         case .power: return "功率"
         case .cpu: return "CPU"
         case .gpu: return "GPU"
+        case .ane: return "ANE"
         }
     }
 }
 
 public struct StatusReadoutSettings: Equatable, Sendable {
     public var style: StatusReadoutStyle
-    /// Row-major order, always a permutation of the four metrics.
+    /// Four distinct metrics, in row-major order.
     public private(set) var slots: [StatusReadoutMetric]
     public private(set) var powerCeiling: Double
     public static let styleKey = "WattsUp.statusReadoutStyle.v1"
@@ -53,7 +55,7 @@ public struct StatusReadoutSettings: Equatable, Sendable {
         self.style = style
         var unique: [StatusReadoutMetric] = []
         for metric in slots + Self.defaultSlots where !unique.contains(metric) { unique.append(metric) }
-        self.slots = unique
+        self.slots = Array(unique.prefix(Self.defaultSlots.count))
         self.powerCeiling = Self.validCeiling(powerCeiling)
     }
 
@@ -72,8 +74,22 @@ public struct StatusReadoutSettings: Equatable, Sendable {
 
     /// Selecting an occupied metric swaps the two cells, keeping all four useful.
     public mutating func select(_ metric: StatusReadoutMetric, at index: Int) {
-        guard slots.indices.contains(index), let other = slots.firstIndex(of: metric) else { return }
-        slots.swapAt(index, other)
+        guard slots.indices.contains(index) else { return }
+        if let other = slots.firstIndex(of: metric) {
+            slots.swapAt(index, other)
+        } else {
+            slots[index] = metric
+        }
+    }
+
+    /// Temporarily restore the displaced metric while ANE is unavailable.
+    /// Preserve the saved selection across startup and failed samples.
+    public func forDisplay(aneAvailable: Bool) -> Self {
+        guard !aneAvailable, let index = slots.firstIndex(of: .ane),
+              let replacement = Self.defaultSlots.first(where: { !slots.contains($0) }) else { return self }
+        var result = self
+        result.slots[index] = replacement
+        return result
     }
 
     public mutating func setPowerCeiling(_ value: Double) { powerCeiling = Self.validCeiling(value) }
@@ -92,15 +108,17 @@ public struct StatusReadoutValues: Equatable, Sendable {
     public var availableBytes: Double?
     public var cpuBusy: Double?
     public var gpuBusy: Double?
+    public var aneActivity: Double?
     /// The panel's shared fromHeadroom result, including its kernel fallback.
     public var pressure: MemoryPressureLevel
 
     public init(watts: Double? = nil, availableBytes: Double? = nil, cpuBusy: Double? = nil,
-                gpuBusy: Double? = nil, pressure: MemoryPressureLevel = .unknown) {
+                gpuBusy: Double? = nil, aneActivity: Double? = nil, pressure: MemoryPressureLevel = .unknown) {
         self.watts = watts
         self.availableBytes = availableBytes
         self.cpuBusy = cpuBusy
         self.gpuBusy = gpuBusy
+        self.aneActivity = aneActivity
         self.pressure = pressure
     }
 }
@@ -116,7 +134,7 @@ public struct StatusReadoutFormatter: Sendable {
         switch metric {
         case .power: return compact(value, unit: "W")
         case .memory: return compact(value / Units.bytesPerGiB, unit: "GB")
-        case .cpu, .gpu: return String(format: "%.0f%%", locale: locale, value * 100)
+        case .cpu, .gpu, .ane: return String(format: "%.0f%%", locale: locale, value * 100)
         }
     }
 
@@ -128,7 +146,7 @@ public struct StatusReadoutFormatter: Sendable {
         case .power:
             guard powerCeiling.isFinite, powerCeiling > 0 else { return nil }
             return min(1, value / powerCeiling)
-        case .cpu, .gpu: return value
+        case .cpu, .gpu, .ane: return value
         }
     }
 
@@ -139,11 +157,15 @@ public struct StatusReadoutFormatter: Sendable {
             guard let value = values.availableBytes, value.isFinite, value >= 0,
                   physicalBytes > 0, value <= Double(physicalBytes) else { return nil }
             return value
-        case .cpu, .gpu:
-            guard let value = metric == .cpu ? values.cpuBusy : values.gpuBusy,
-                  value.isFinite, (0...1).contains(value) else { return nil }
-            return value
+        case .cpu: return validFraction(values.cpuBusy)
+        case .gpu: return validFraction(values.gpuBusy)
+        case .ane: return validFraction(values.aneActivity)
         }
+    }
+
+    private func validFraction(_ value: Double?) -> Double? {
+        guard let value, value.isFinite, (0...1).contains(value) else { return nil }
+        return value
     }
 
     private func compact(_ value: Double, unit: String) -> String {
@@ -158,7 +180,7 @@ public struct StatusReadoutFormatter: Sendable {
         case .memory:
             let maximum = compact(Double(physicalBytes) / Units.bytesPerGiB, unit: "GB")
             return ["—", "10.0 GB", String(maximum.map { $0.isNumber ? "8" : $0 })]
-        case .cpu, .gpu: return ["—", "100%"]
+        case .cpu, .gpu, .ane: return ["—", "100%"]
         }
     }
 
@@ -166,7 +188,8 @@ public struct StatusReadoutFormatter: Sendable {
         if settings.style == .iconOnly {
             return "WattsUp：功耗与内存 · 左键打开面板；右键打开菜单"
         }
-        let metrics: [StatusReadoutMetric] = settings.style == .twoLines ? settings.slots : [.power, .memory]
+        var metrics: [StatusReadoutMetric] = settings.style == .twoLines ? settings.slots : [.power, .memory]
+        if settings.style == .twoLines, values.aneActivity != nil, !metrics.contains(.ane) { metrics.append(.ane) }
         let readings = metrics.map { "\($0.title)：\(text(for: $0, values: values))" }
         let level: String
         switch values.pressure {

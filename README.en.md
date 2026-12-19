@@ -12,8 +12,9 @@ A macOS menu bar app that draws Sankey (flow) diagrams of **where your Mac's pow
 - **Memory headroom**: the badge follows what is left (file cache + free) as a share of physical memory: 20% or more is plenty, 8–20% is tight (the card turns faintly yellow), under 8% is low (red), so it agrees with the numbers beside it. Activity Monitor's memory pressure tracks how busy compression and swapping are and can differ; the system's own level is in the badge tooltip. Swap shows only the amount used, with a note that with plenty of headroom it is mostly pages swapped out earlier.
 - **Memory read/write speed**: the combined DRAM bandwidth of all agents, estimated from the memory controller's bandwidth histogram (IOReport · PMP): 4 GB/s buckets, count-weighted midpoints, so bucket rounding alone stays within ±2 GB/s. Two memcpy comparisons on M6 came out +9 % and −2 % (two runs, not a general accuracy figure). The top bucket ends at 128 GB/s and counts as its 126 GB/s midpoint; when more than 5 % of the time falls there the row says the figure may be low. The row is hidden on Macs that do not expose it.
 - **Power**: the whole-system reading plus the parts that can actually be read. **Anything unreadable is not shown and never drawn as 0 W**; "other" is the total minus the parts shown.
-- **Usage**: all-core CPU busy, split by core type (Super, Performance and Efficiency cores on M6; the split comes from the device tree and is shown only when it matches the kernel's core counts); GPU busy (the driver's "Device Utilization %"); disk read/write speed (all physical disks, mounted disk images excluded); network download and upload speed (Ethernet and Wi-Fi combined, VPN/proxy tunnels excluded so traffic is not counted twice). Rows that cannot be read are not shown, and this card only samples while the panel is open and the card is shown.
-- **Menu bar readout**: by default a two-line, four-cell grid: CPU and GPU busy on the left, memory available (可用) and whole-system power on the right, each with a thin bar (the memory bar shows what is used; the power bar fills at a ceiling you set, 80 W by default). The cells can swap places, or switch to a single line (power and memory headroom) or the icon alone.
+- **Usage**: all-core CPU busy, split by core type (Super, Performance and Efficiency cores on M6; the split comes from the device tree and is shown only when it matches the kernel's core counts); GPU busy (the driver's "Device Utilization %"); disk read/write speed (all physical disks, mounted disk images excluded); network download and upload speed (Ethernet and Wi-Fi combined, VPN/proxy tunnels excluded so traffic is not counted twice). Unavailable rows are hidden. The usage card and menu bar grid share a sampler.
+- **ANE activity** shows the share of time each Neural Engine spends outside idle and the average across both engines. Background work and activity just after inference count too.
+- **Menu bar readout**: by default a two-line, four-cell grid: CPU and GPU busy on the left, memory available (可用) and whole-system power on the right, each with a thin bar (the memory bar shows what is used; the power bar fills at a ceiling you set, 80 W by default). Select “ANE 活跃%” in any cell to show average ANE activity. Selecting a metric already in another cell swaps them. You can also switch to a single line (power and memory headroom) or the icon alone.
 - **Panel**: hangs under the menu bar icon and can be resized; pin it to keep it in place, on top, anywhere on screen. Drag any card to reorder them, and choose in the settings which cards to show (at least one). Theme color, flow direction (total on the left or right) and refresh interval are adjustable; a 玻璃 (glass) slider goes from clear to tinted, like the Liquid Glass setting on iPhone, changing only the glass while text and charts stay fully opaque (system Liquid Glass on macOS 26 and later).
 - **Desktop widget** (needs your own signing, see below): small shows total power and memory; medium adds CPU, GPU and swap.
 - System frameworks only. **No network access**, no data collection.
@@ -29,7 +30,9 @@ Measured on M6 + macOS 27:
 | CPU (estimate) | AppleSMC `PP0b` | Follows CPU load (about 2.5 W idle, about +10 W at full load) and does not rise under a GPU-only load, so it does not double count with GPU. Apple does not document which circuits it covers, hence "estimate". CPU busy % is shown under it |
 | Other | Total − the parts above | Memory, storage, interface chips, power conversion losses and measurement error |
 
-The Neural Engine (ANE) and DRAM have no usable power counters on this generation, and `powermetrics` cannot read them either, so they are not shown. Other tools have reported the same on M5 with macOS 27.
+On this M6, `powermetrics` provides no separate ANE or DRAM power readings. Their power stays in “Other”.
+
+ANE activity comes from IOReport’s `SoC Stats / PMGR Counters`. For each engine, WattsUp divides the change in `ANE0_SYS_IDLE` or `ANE1_SYS_IDLE` by the change in the sample timestamp and subtracts that fraction from one. Clock counters provide a sanity check. This system-wide metric measures active time and cannot tell how much compute capacity was used. Missing channels, the first sample and invalid counters hide the row. Idle reads 0%.
 
 Sensors have three failure states: never read on this Mac (hidden), read before but failed this time ("读取失败", read failed), or frozen at the same value for a while ("数据未更新", not updating; kept out of the diagram). If the parts ever add up to more than the total in one frame, the less reliable CPU estimate is dropped first; readings are never rescaled into a split that merely looks right.
 
@@ -82,8 +85,8 @@ python3 scripts/calibrate2.py                          # staged calibration: idl
 
 ```text
 Sources/WattsUpCore       Pure logic: memory accounting, Sankey layout, power split, sensor state, usage math, card order and visibility, panel geometry, widget snapshot
-Sources/CSensors          C interfaces to AppleSMC / IOReport (energy counters and state histograms)
-Sources/WattsUpHardware   Sampling: power, memory, memory bandwidth, CPU busy %, usage (per-core-type CPU, GPU, disk, network), per-process memory
+Sources/CSensors          C interfaces to AppleSMC / IOReport (energy counters, ANE idle counters and state histograms)
+Sources/WattsUpHardware   Sampling: power, memory, memory bandwidth, CPU busy %, usage (per-core-type CPU, GPU, ANE, disk, network), per-process memory
 Sources/WattsUp           Menu bar panel, SwiftUI views, hover process list, sampling schedule
 Sources/WattsUpWidget     WidgetKit desktop widget (packed into an .appex by build.sh)
 Tests/WattsUpCoreTests    Unit tests

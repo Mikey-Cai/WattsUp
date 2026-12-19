@@ -24,6 +24,8 @@ public struct UsageReading: Codable, Sendable, Equatable {
     public var coreGroups: [CoreGroup]?
     /// IOAccelerator "Device Utilization %", as 0…1.
     public var gpuBusy: Double?
+    /// Available only with a complete, validated pair of ANE counters.
+    public var aneActivity: ANEActivity?
     public var diskReadBytesPerSecond: Double?
     public var diskWriteBytesPerSecond: Double?
     public var networkReceivedBytesPerSecond: Double?
@@ -34,12 +36,14 @@ public struct UsageReading: Codable, Sendable, Equatable {
     public var pending: [String]
 
     public init(cpuBusy: Double? = nil, coreGroups: [CoreGroup]? = nil, gpuBusy: Double? = nil,
+                aneActivity: ANEActivity? = nil,
                 diskReadBytesPerSecond: Double? = nil, diskWriteBytesPerSecond: Double? = nil,
                 networkReceivedBytesPerSecond: Double? = nil, networkSentBytesPerSecond: Double? = nil,
                 pending: [String] = []) {
         self.cpuBusy = cpuBusy
         self.coreGroups = coreGroups
         self.gpuBusy = gpuBusy
+        self.aneActivity = aneActivity
         self.diskReadBytesPerSecond = diskReadBytesPerSecond
         self.diskWriteBytesPerSecond = diskWriteBytesPerSecond
         self.networkReceivedBytesPerSecond = networkReceivedBytesPerSecond
@@ -51,7 +55,7 @@ public struct UsageReading: Codable, Sendable, Equatable {
 
     /// Nothing to show at all: no reading and nothing on its way.
     public var isEmpty: Bool {
-        cpuBusy == nil && gpuBusy == nil && diskReadBytesPerSecond == nil && diskWriteBytesPerSecond == nil
+        cpuBusy == nil && gpuBusy == nil && aneActivity == nil && diskReadBytesPerSecond == nil && diskWriteBytesPerSecond == nil
             && networkReceivedBytesPerSecond == nil && networkSentBytesPerSecond == nil && pending.isEmpty
     }
 }

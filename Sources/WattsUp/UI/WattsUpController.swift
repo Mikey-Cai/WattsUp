@@ -145,8 +145,9 @@ final class WattsUpController: NSObject, NSWindowDelegate {
 
     // MARK: Status item
 
-    private func updateStatusReadout(settings: StatusReadoutSettings, values: StatusReadoutValues) {
+    private func updateStatusReadout(settings saved: StatusReadoutSettings, values: StatusReadoutValues) {
         guard let item = statusItem, let button = item.button, let readout = statusReadoutView else { return }
+        let settings = saved.forDisplay(aneAvailable: values.aneActivity != nil)
         let width = readout.update(settings: settings, values: values)
         if item.length != width { item.length = width }
         readout.frame = button.bounds

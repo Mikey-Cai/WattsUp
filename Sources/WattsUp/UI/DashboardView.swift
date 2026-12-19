@@ -407,20 +407,21 @@ struct DashboardView: View {
                 .help("两行四格显示四项读数和比例条；单行显示功率与内存余量")
             }
             if model.statusReadout.style == .twoLines {
+                let metrics = StatusReadoutMetric.allCases.filter { $0 != .ane || model.statusReadoutValues.aneActivity != nil }
                 ForEach(0..<2, id: \.self) { row in
                     HStack(spacing: 16) {
                         ForEach(0..<2, id: \.self) { column in
                             let index = row * 2 + column
                             Picker(["左上", "右上", "左下", "右下"][index], selection: Binding(
-                                get: { model.statusReadout.slots[index] },
+                                get: { model.displayedReadout.slots[index] },
                                 set: { model.setStatusMetric($0, at: index) })) {
-                                ForEach(StatusReadoutMetric.allCases, id: \.self) { metric in
+                                ForEach(metrics, id: \.self) { metric in
                                     Text(metric.title).tag(metric)
                                 }
                             }
                             .font(.system(size: 10)).controlSize(.small)
                             .frame(maxWidth: .infinity)
-                            .help("选择项目，与它当前所在的格子交换位置")
+                            .help("选择要显示的项目。已在其他格子里的项目会和这一格交换位置。")
                         }
                     }
                 }

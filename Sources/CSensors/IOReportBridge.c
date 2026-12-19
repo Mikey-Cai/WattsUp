@@ -1,5 +1,6 @@
 #include "CSensors.h"
 #include <CoreFoundation/CoreFoundation.h>
+#include <DriverKit/IOReportTypes.h>
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,7 +77,8 @@ int wu_ioreport_describe(WUEnergyChannel *channels, size_t capacity, size_t *cou
     return 0;
 }
 
-WUIOReport *wu_ioreport_open(char *error, size_t errorSize) {
+static WUIOReport *open_report(CFStringRef group, CFStringRef subgroup, CFArrayRef filter,
+                              char *error, size_t errorSize) {
     WUIOReport *report = calloc(1, sizeof(*report));
     if (!report) { set_error(error, errorSize, "IOReport allocation failed"); return NULL; }
     report->library = dlopen("/usr/lib/libIOReport.dylib", RTLD_LAZY | RTLD_LOCAL);
@@ -97,11 +99,33 @@ WUIOReport *wu_ioreport_open(char *error, size_t errorSize) {
         !report->getName || !report->getGroup || !report->getSubgroup || !report->getUnit || !report->getValue) {
         set_error(error, errorSize, "Required IOReport symbols are unavailable"); wu_ioreport_close(report); return NULL;
     }
-    CFDictionaryRef channels = copyChannels(CFSTR("Energy Model"), NULL, 0, 0, 0);
-    if (!channels) { set_error(error, errorSize, "IOReportCopyChannelsInGroup(Energy Model) returned NULL"); wu_ioreport_close(report); return NULL; }
+    CFDictionaryRef channels = copyChannels(group, subgroup, 0, 0, 0);
+    if (!channels) { set_error(error, errorSize, "IOReport group unavailable"); wu_ioreport_close(report); return NULL; }
     CFMutableDictionaryRef mutableChannels = CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, channels);
     CFRelease(channels);
     if (!mutableChannels) { set_error(error, errorSize, "IOReport channel dictionary allocation failed"); wu_ioreport_close(report); return NULL; }
+    if (filter) {
+        // The PMGR group has hundreds of counters. Request only the four we use.
+        CFArrayRef entries = CFDictionaryGetValue(mutableChannels, CFSTR("IOReportChannels"));
+        CFMutableArrayRef wanted = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+        CFRange range = CFRangeMake(0, CFArrayGetCount(filter));
+        if (wanted && entries && CFGetTypeID(entries) == CFArrayGetTypeID()) {
+            for (CFIndex i = 0; i < CFArrayGetCount(entries); ++i) {
+                CFDictionaryRef entry = CFArrayGetValueAtIndex(entries, i);
+                if (!entry || CFGetTypeID(entry) != CFDictionaryGetTypeID()) continue;
+                CFStringRef name = report->getName(entry);
+                if (name && CFArrayContainsValue(filter, range, name)) CFArrayAppendValue(wanted, entry);
+            }
+        }
+        if (!wanted || CFArrayGetCount(wanted) != range.length) {
+            if (wanted) CFRelease(wanted);
+            CFRelease(mutableChannels);
+            wu_ioreport_close(report);
+            return NULL;
+        }
+        CFDictionarySetValue(mutableChannels, CFSTR("IOReportChannels"), wanted);
+        CFRelease(wanted);
+    }
     report->subscription = createSubscription(NULL, mutableChannels, &report->subscribedChannels, 0, NULL);
     CFRelease(mutableChannels);
     if (!report->subscription || !report->subscribedChannels) {
@@ -109,6 +133,58 @@ WUIOReport *wu_ioreport_open(char *error, size_t errorSize) {
         wu_ioreport_close(report); return NULL;
     }
     return report;
+}
+
+WUIOReport *wu_ioreport_open(char *error, size_t errorSize) {
+    return open_report(CFSTR("Energy Model"), NULL, NULL, error, errorSize);
+}
+
+static const void *aneNames[] = {
+    CFSTR("ANE0_SYS_IDLE"), CFSTR("ANE1_SYS_IDLE"), CFSTR("ANE0_DPE_CLK_ON"), CFSTR("PLL_ANE1_PLL0_CLK_OFF")
+};
+enum { aneCount = sizeof(aneNames) / sizeof(aneNames[0]) };
+
+WUIOReport *wu_ane_open(void) {
+    CFArrayRef names = CFArrayCreate(NULL, aneNames, aneCount, &kCFTypeArrayCallBacks);
+    if (!names) return NULL;
+    WUIOReport *report = open_report(CFSTR("SoC Stats"), CFSTR("PMGR Counters"), names, NULL, 0);
+    CFRelease(names);
+    return report;
+}
+
+int wu_ane_read(WUIOReport *report, WUANECounters *output) {
+    if (!report || !output) return -1;
+    CFDictionaryRef sample = report->createSamples(report->subscription, report->subscribedChannels, NULL);
+    if (!sample) return -1;
+    int result = -1;
+    CFArrayRef entries = CFDictionaryGetValue(sample, CFSTR("IOReportChannels"));
+    int64_t *fields[] = { &output->idle0, &output->idle1, &output->dpeOn0, &output->pllOff1 };
+    if (!entries || CFGetTypeID(entries) != CFArrayGetTypeID() || CFArrayGetCount(entries) != aneCount) goto done;
+    for (CFIndex i = 0; i < aneCount; ++i) {
+        CFDictionaryRef entry = CFArrayGetValueAtIndex(entries, i);
+        if (!entry || CFGetTypeID(entry) != CFDictionaryGetTypeID()) goto done;
+        CFStringRef name = report->getName(entry);
+        if (!name) goto done;
+        size_t j = 0;
+        while (j < aneCount && !CFEqual(name, aneNames[j])) ++j;
+        if (j == aneCount || !fields[j]) goto done; // unknown or duplicate
+        // Use the driver's timestamp, independent of timer jitter and time spent
+        // in IOReportCreateSamples. Reject a change to the simple counter layout.
+        CFDataRef raw = CFDictionaryGetValue(entry, CFSTR("RawElements"));
+        IOReportElement element;
+        if (!raw || CFGetTypeID(raw) != CFDataGetTypeID() || CFDataGetLength(raw) != sizeof(element)) goto done;
+        memcpy(&element, CFDataGetBytePtr(raw), sizeof(element));
+        if (element.channel_type.report_format != kIOReportFormatSimple ||
+            element.channel_type.element_idx != 0 || !element.timestamp) goto done;
+        if (j == 0) output->timestamp = element.timestamp;
+        *fields[j] = report->getValue(entry, 0);
+        if (*fields[j] < 0) goto done;
+        fields[j] = NULL;
+    }
+    result = 0;
+done:
+    CFRelease(sample);
+    return result;
 }
 
 void wu_ioreport_close(WUIOReport *report) {

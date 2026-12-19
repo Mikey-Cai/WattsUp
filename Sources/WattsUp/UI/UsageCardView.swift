@@ -12,6 +12,7 @@ struct UsageRowsView: View {
             if let usage, !usage.isEmpty {
                 if usage.cpuBusy != nil || usage.isPending("cpu") { cpuRow(usage) }
                 if let gpu = usage.gpuBusy { gpuRow(gpu) }
+                if let ane = usage.aneActivity { aneRow(ane) }
                 if usage.diskReadBytesPerSecond != nil || usage.isPending("disk") {
                     rateRow(title: "磁盘", symbol: "internaldrive", pending: usage.isPending("disk"),
                             first: ("读", usage.diskReadBytesPerSecond), second: ("写", usage.diskWriteBytesPerSecond),
@@ -80,6 +81,34 @@ struct UsageRowsView: View {
         }
         .usageRow(theme: theme)
         .help("显卡驱动自己报告的忙碌比例（IOAccelerator 的「Device Utilization %」），是驱动统计的最近一小段时间，不需要额外权限。")
+    }
+
+    private func aneRow(_ activity: ANEActivity) -> some View {
+        let color = DisplayColorRole.ane.color(theme: theme)
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 5) {
+                Label("ANE", systemImage: "brain.head.profile").font(.system(size: 10.5, weight: .medium))
+                Text("两路平均活跃时间").foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                AnimatedReadingText(value: activity.average, unit: .percent)
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+            }
+            HStack(spacing: 12) {
+                ForEach(Array([activity.engine0, activity.engine1].enumerated()), id: \.offset) { index, value in
+                    VStack(spacing: 4) {
+                        HStack {
+                            Text("ANE \(index)").foregroundStyle(.secondary)
+                            Spacer(minLength: 2)
+                            AnimatedReadingText(value: value, unit: .percent)
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        }
+                        UsageBar(fraction: value, color: color)
+                    }
+                }
+            }
+        }
+        .usageRow(theme: theme)
+        .help("最近一次刷新间隔内，两路神经网络引擎各有多少时间处于非空闲状态。根据系统的 ANE0_SYS_IDLE 和 ANE1_SYS_IDLE 计数估算，包含后台和收尾活动。百分比只表示活跃时间，无法反映用了多少算力或电力。")
     }
 
     private func rateRow(title: String, symbol: String, pending: Bool,

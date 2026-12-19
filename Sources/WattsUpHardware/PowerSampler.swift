@@ -91,7 +91,7 @@ public final class PowerSampler {
         if breakdown.branch(.cpu)?.status == .withheld || breakdown.branch(.gpu)?.status == .withheld {
             diagnostics.append("Raw rails exceed instantaneous PSTR this tick; the inconsistent reading is withheld from the split instead of being rescaled.")
         }
-        diagnostics.append("PP0b is a CPU-correlated proxy on this Mac; the calibration does not establish complete CPU coverage or disjointness from GPU/DRAM. ANE/DRAM have no trustworthy rail on M6/macOS 27 and are not shown.")
+        diagnostics.append("PP0b is a CPU-correlated proxy on this Mac; the calibration does not establish complete CPU coverage or disjointness from GPU/DRAM. ANE/DRAM have no trustworthy power rail on M6/macOS 27. ANE activity is reported separately under usage when available.")
         diagnostics.append("PSTR has not been checked against a wall-plug meter. The residual is an arithmetic remainder (unattributed parts, losses, timing and model error); it is not a DRAM measurement.")
         let unallocated = breakdown.branch(.other)?.watts
         return PowerSample(timestamp: Date(), totalWatts: total, totalSource: "AppleSMC / PSTR",

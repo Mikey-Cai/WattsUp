@@ -17,8 +17,8 @@ final class StatusReadoutTests: XCTestCase {
 
     func testPercentUsesWholeNumbersAndRealZero() {
         for (fraction, expected) in [(0.0, "0%"), (0.374, "37%"), (0.999, "100%"), (1, "100%")] {
-            let values = StatusReadoutValues(cpuBusy: fraction, gpuBusy: fraction)
-            for metric in [StatusReadoutMetric.cpu, .gpu] {
+            let values = StatusReadoutValues(cpuBusy: fraction, gpuBusy: fraction, aneActivity: fraction)
+            for metric in [StatusReadoutMetric.cpu, .gpu, .ane] {
                 XCTAssertEqual(formatter.text(for: metric, values: values), expected)
                 XCTAssertEqual(formatter.fraction(for: metric, values: values, powerCeiling: 80), fraction)
             }
@@ -27,7 +27,7 @@ final class StatusReadoutTests: XCTestCase {
 
     func testMissingNonFiniteAndNegativeReadingsAreEmpty() {
         for value: Double? in [nil, .nan, .infinity, -.infinity, -0.1] {
-            let values = StatusReadoutValues(watts: value, availableBytes: value, cpuBusy: value, gpuBusy: value)
+            let values = StatusReadoutValues(watts: value, availableBytes: value, cpuBusy: value, gpuBusy: value, aneActivity: value)
             for metric in StatusReadoutMetric.allCases {
                 XCTAssertEqual(formatter.text(for: metric, values: values), "—")
                 XCTAssertNil(formatter.fraction(for: metric, values: values, powerCeiling: 80))
@@ -36,7 +36,7 @@ final class StatusReadoutTests: XCTestCase {
     }
 
     func testOutOfRangeReadingsAreNotClampedIntoPlausibleNumbers() {
-        let values = StatusReadoutValues(watts: 2000.1, availableBytes: 24 * gb + 1, cpuBusy: 1.01, gpuBusy: 1.01)
+        let values = StatusReadoutValues(watts: 2000.1, availableBytes: 24 * gb + 1, cpuBusy: 1.01, gpuBusy: 1.01, aneActivity: 1.01)
         for metric in StatusReadoutMetric.allCases {
             XCTAssertEqual(formatter.text(for: metric, values: values), "—")
             XCTAssertNil(formatter.fraction(for: metric, values: values, powerCeiling: 80))
@@ -77,8 +77,28 @@ final class StatusReadoutTests: XCTestCase {
     }
 
     func testPartialOrDuplicateSlotsAreRepairedDeterministically() {
+        XCTAssertEqual(StatusReadoutSettings(slots: [.gpu, .ane, .gpu, .power, .memory, .cpu]).slots, [.gpu, .ane, .power, .memory])
         XCTAssertEqual(StatusReadoutSettings(slots: [.gpu, .gpu, .memory]).slots, [.gpu, .memory, .cpu, .power])
         XCTAssertEqual(StatusReadoutSettings(slots: []).slots, StatusReadoutSettings.defaultSlots)
+    }
+
+    func testOptionalANEReplacesSwapsAndTemporarilyFallsBack() throws {
+        let suite = "WattsUp.StatusReadoutTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var settings = StatusReadoutSettings()
+        settings.select(.ane, at: 2)
+        XCTAssertEqual(settings.slots, [.cpu, .memory, .ane, .power])
+        settings.select(.ane, at: 0)
+        XCTAssertEqual(settings.slots, [.ane, .memory, .cpu, .power])
+        settings.save(to: defaults)
+        let restored = StatusReadoutSettings(defaults: defaults)
+        XCTAssertEqual(restored.forDisplay(aneAvailable: false).slots, [.gpu, .memory, .cpu, .power])
+        XCTAssertEqual(restored.forDisplay(aneAvailable: true), settings)
+        settings.select(.gpu, at: 0)
+        XCTAssertEqual(settings.slots, [.gpu, .memory, .cpu, .power])
+        XCTAssertFalse(formatter.summary(values: .init(), settings: settings).contains("ANE"))
+        XCTAssertTrue(formatter.summary(values: .init(aneActivity: 0.63), settings: settings).contains("ANE 活跃%：63%"))
     }
 
     func testUserDefaultsRoundTripAndCorruptSettings() throws {
@@ -135,10 +155,10 @@ final class StatusReadoutTests: XCTestCase {
                 for metric in StatusReadoutMetric.allCases {
                     let reserved = formatter.widthCandidates(for: metric).map { ($0 as NSString).size(withAttributes: attributes).width }.max()!
                     let readings: [StatusReadoutValues] = [
-                        .init(), .init(watts: 0, availableBytes: 0, cpuBusy: 0, gpuBusy: 0),
-                        .init(watts: 9.99, availableBytes: min(9.99, physicalGB) * gb, cpuBusy: 0.999, gpuBusy: 0.999),
-                        .init(watts: 10, availableBytes: min(10, physicalGB) * gb, cpuBusy: 1, gpuBusy: 1),
-                        .init(watts: 2000, availableBytes: physicalGB * gb, cpuBusy: 1, gpuBusy: 1)]
+                        .init(), .init(watts: 0, availableBytes: 0, cpuBusy: 0, gpuBusy: 0, aneActivity: 0),
+                        .init(watts: 9.99, availableBytes: min(9.99, physicalGB) * gb, cpuBusy: 0.999, gpuBusy: 0.999, aneActivity: 0.999),
+                        .init(watts: 10, availableBytes: min(10, physicalGB) * gb, cpuBusy: 1, gpuBusy: 1, aneActivity: 1),
+                        .init(watts: 2000, availableBytes: physicalGB * gb, cpuBusy: 1, gpuBusy: 1, aneActivity: 1)]
                     for values in readings {
                         let text = formatter.text(for: metric, values: values)
                         XCTAssertLessThanOrEqual((text as NSString).size(withAttributes: attributes).width, reserved, text)

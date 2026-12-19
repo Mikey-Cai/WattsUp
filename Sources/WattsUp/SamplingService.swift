@@ -149,7 +149,8 @@ extension HardwareSnapshot {
     var statusReadoutValues: StatusReadoutValues {
         StatusReadoutValues(watts: power.totalWatts,
                             availableBytes: memory.breakdown.map { Double($0.cachedBytes + $0.freeBytes) },
-                            cpuBusy: usage?.cpuBusy, gpuBusy: usage?.gpuBusy, pressure: headroomLevel)
+                            cpuBusy: usage?.cpuBusy, gpuBusy: usage?.gpuBusy,
+                            aneActivity: usage?.aneActivity?.average, pressure: headroomLevel)
     }
 
     /// Panel and widget level: by what is left, not the kernel's compressor-based level.

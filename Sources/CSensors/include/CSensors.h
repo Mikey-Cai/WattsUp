@@ -39,6 +39,14 @@ int wu_ioreport_sample(WUIOReport *report, WUEnergyChannel *channels,
                        size_t capacity, size_t *count, double *elapsedSeconds,
                        char *error, size_t errorSize);
 
+/* One synchronized PMGR snapshot. All values are cumulative Mach ticks. */
+typedef struct {
+    uint64_t timestamp;
+    int64_t idle0, idle1, dpeOn0, pllOff1;
+} WUANECounters;
+WUIOReport *wu_ane_open(void);
+int wu_ane_read(WUIOReport *report, WUANECounters *output);
+
 /* State-format IOReport channels (histograms), e.g. PMP "DCS BW" / "AMCC RD+WR":
    each state is a bandwidth bucket named like "  4GB/s"; its residency delta is
    how many sampling windows fell into that bucket. */

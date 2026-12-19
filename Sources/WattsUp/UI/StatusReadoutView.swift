@@ -226,6 +226,10 @@ struct StatusReadoutRenderer {
                 try write("\(style.rawValue)-\(dark ? "dark" : "light")", settings: .init(style: style), values: values, dark: dark)
             }
         }
+        var withANE = values
+        withANE.aneActivity = 0.51
+        try write("twoLines-ane-dark", settings: .init(slots: [.cpu, .memory, .ane, .power]),
+                  values: withANE, dark: true)
         values.availableBytes = 1.2 * Units.bytesPerGiB
         values.pressure = level(values.availableBytes!)
         for dark in [false, true] {

@@ -312,8 +312,12 @@ final class DashboardViewModel: ObservableObject {
         setStatusReadout(settings)
     }
 
+    var displayedReadout: StatusReadoutSettings {
+        statusReadout.forDisplay(aneAvailable: statusReadoutValues.aneActivity != nil)
+    }
+
     func setStatusMetric(_ metric: StatusReadoutMetric, at index: Int) {
-        var settings = statusReadout
+        var settings = displayedReadout
         settings.select(metric, at: index)
         setStatusReadout(settings)
     }

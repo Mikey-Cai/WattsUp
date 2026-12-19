@@ -1,9 +1,10 @@
+import CSensors
 import Darwin
 import Foundation
 import IOKit
 import WattsUpCore
 
-/// CPU, GPU, disk and network activity for the usage card. Everything here
+/// CPU, GPU, ANE, disk and network activity for the usage card. Everything here
 /// works as an ordinary user without a helper. Rates and CPU busy need two
 /// snapshots, so the first call reports them as pending.
 /// Single owner: call from one queue.
@@ -13,6 +14,8 @@ public final class UsageSampler {
     private let levelByCPU: [Int: Int]?
     private let levels: [(name: String, cpuCount: Int)]
     private var previousTicks: [UInt32]?
+    private let ane = wu_ane_open()
+    private var previousANE: (counters: WUANECounters, time: Date)?
     private var previousDisk: (time: TimeInterval, read: [UInt64: UInt64], write: [UInt64: UInt64])?
     private var previousNetwork: (time: TimeInterval, received: [UInt64: UInt64], sent: [UInt64: UInt64])?
 
@@ -24,12 +27,16 @@ public final class UsageSampler {
         }
     }
 
-    deinit { mach_port_deallocate(mach_task_self_, host) }
+    deinit {
+        if let ane { wu_ioreport_close(ane) }
+        mach_port_deallocate(mach_task_self_, host)
+    }
 
     public func sample() -> UsageReading {
         var reading = UsageReading()
         sampleCPU(into: &reading)
         reading.gpuBusy = UsageRates.gpuFraction(percent: Self.gpuUtilizationPercent())
+        reading.aneActivity = sampleANE()
         sampleDisk(into: &reading)
         sampleNetwork(into: &reading)
         return reading
@@ -100,6 +107,26 @@ public final class UsageSampler {
             }
         }
         return values.max()
+    }
+
+    // MARK: ANE
+
+    private func sampleANE() -> ANEActivity? {
+        var current = WUANECounters()
+        guard let ane, wu_ane_read(ane, &current) == 0 else {
+            previousANE = nil
+            return nil
+        }
+        let now = Date()
+        defer { previousANE = (current, now) }
+        // Drop the first frame and long gaps (including sleep). The actual
+        // denominator is the driver's timestamp delta, never the UI interval.
+        guard let previousANE, (0...10).contains(now.timeIntervalSince(previousANE.time)) else { return nil }
+        let old = previousANE.counters
+        guard current.timestamp > old.timestamp else { return nil }
+        return ANEActivity(ticks: current.timestamp - old.timestamp,
+                           idle0: current.idle0 - old.idle0, idle1: current.idle1 - old.idle1,
+                           dpeOn0: current.dpeOn0 - old.dpeOn0, pllOff1: current.pllOff1 - old.pllOff1)
     }
 
     // MARK: Disk
